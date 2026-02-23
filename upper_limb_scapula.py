@@ -31,15 +31,40 @@ from bionc import (
 from bionc.bionc_numpy.enums import InitialGuessModeType
 import ezc3d
 
-def shoulder_RAB(CV7: np.ndarray, IJ: np.ndarray, T10: np.ndarray, RAC: np.ndarray ):
+
+def distance_AC(CV7:np.ndarray, IJ:np.ndarray,RAC:np.ndarray):
+    """ "
+    Calculation of the distance between the acromion and the center of the shoulder joint
+
+    Parameters
+    ---------
+    CV7 : np.ndarray contains the 3D coordinates of the C7 marker across frames, shape (3, N)
+    IJ : np.ndarray contains the 3D coordinates of the IJ marker across frames, shape (3, N)
+    RAC : np.ndarray contains the 3D coordinates of the acromion marker across frames, shape (3, N)
+
+    Returns
+    ---------
+    dist_AC : float
+    """
+    # Calcul distance inter SAT²
+    dist_SAT = np.mean(np.linalg.norm(RAC - (CV7+IJ)/2, axis=0))*2
+    #print(f"Distance SAT: {dist_SAT}")
+    dist_AC = dist_SAT
+    
+    return dist_AC
+
+def shoulder_RAB(CV7: np.ndarray, IJ: np.ndarray, T10: np.ndarray, RAC: np.ndarray, dist_AC: float = None):
     """ "
     Calculation of the 3D coordinate of the shoulder joint center using the RAB regression (2017)
 
     Parameters
     ---------
-    points_c3d : np.array
-    points_ind_c3d : dict
-    sexe : string
+    CV7 : np.ndarray contains the 3D coordinates of the C7 marker across frames, shape (3, N)
+    IJ : np.ndarray contains the 3D coordinates of the IJ marker across frames, shape (3, N)
+    T10 : np.ndarray contains the 3D coordinates of the T10 marker across frames, shape (3, N)
+    RAC : np.ndarray contains the 3D coordinates of the acromion marker across frames, shape (3, N)
+    dist_AC : float, optional
+            The distance between the acromion and the center of the shoulder joint. If not provided, it will be computed using the distance_AC function.
 
     Returns
     ---------
@@ -47,8 +72,8 @@ def shoulder_RAB(CV7: np.ndarray, IJ: np.ndarray, T10: np.ndarray, RAC: np.ndarr
     L_SJC : np.array
     """
     # Calcul distance inter SAT²
-    dist_SAT = np.mean(np.linalg.norm(RAC - (CV7+IJ)/2, axis=0))/2
-
+    # dist_SAT = np.mean(np.linalg.norm(RAC - (CV7+IJ)/2, axis=0))*2
+    # #print(f"Distance SAT: {dist_SAT}")
     rsjc_global = np.zeros((4, CV7.shape[1]))
 
 
@@ -60,8 +85,16 @@ def shoulder_RAB(CV7: np.ndarray, IJ: np.ndarray, T10: np.ndarray, RAC: np.ndarr
         Z_thorax = np.cross(XY_plane_1, XY_plane_2) / np.linalg.norm(np.cross(XY_plane_1, XY_plane_2))
         Y = np.cross(Z_thorax, X) / np.linalg.norm(np.cross(Z_thorax, X))
 
-        rsjc_global[:3, i] = RAC[:3, i] - 17 / 100 * dist_SAT * Y
-
+        #rsjc_global[:3, i] = RAC[:3, i] - 17 / 100 * dist_SAT * Y
+        #print(17 / 100 * dist_SAT * np.array([0,0,1]))
+        rsjc_global[:3,i] = RAC[:3,i] - dist_AC * 17/100 * np.array([0,0,1])
+        #rsjc_global[:3,i] = RAC[:3,i] - 0.04 * np.array([0,0,1])
+        # if i == 0:
+        #     print(f"Y: {Y}")
+        #     print(f"Z_thorax: {Z_thorax}")
+        #     print(f"X: {X}")
+        #     print(f"rsjc_global[:3, i]: {rsjc_global[:3, i]}")
+        #     print
     rsjc_global[-1, :] = 1
 
 
@@ -94,7 +127,7 @@ def wrist_angle(PrSM: np.ndarray, PrSL: np.ndarray, M3: np.ndarray, M5Pr: np.nda
     return angle
 
 
-def model_creation_markerbased(c3d_filename: str, wrist_angle_value: np.ndarray, is_static: bool) -> BiomechanicalModel:
+def model_creation_markerbased(c3d_filename: str, dist_AC: float, wrist_angle_value: np.ndarray, is_3dof_elbow: bool, is_3_dof_wrist: bool, is_static: bool) -> BiomechanicalModel:
     model = BiomechanicalModelTemplate()
     ## Hand
     Rmidwrist = lambda m, bio: MarkerTemplate.middle_of(m, bio, "PrSM", "PrSL")
@@ -140,7 +173,7 @@ def model_creation_markerbased(c3d_filename: str, wrist_angle_value: np.ndarray,
 
 
     # Upper arm
-    right_shoulder_joint = lambda m, bio: shoulder_RAB(m["C7"], m["IJ"], m["T8"], m["Acr_ant"])
+    right_shoulder_joint = lambda m, bio: shoulder_RAB(m["C7"], m["IJ"], m["T8"], m["Acr_ant"],dist_AC)
 
 
     model["RUPPERARM"] = SegmentTemplate(
@@ -162,6 +195,12 @@ def model_creation_markerbased(c3d_filename: str, wrist_angle_value: np.ndarray,
     )
     model["RUPPERARM"].add_marker(
         MarkerTemplate(name="Delt_Mid", parent_name="RUPPERARM", is_technical=True, is_anatomical=False)
+    )
+    model["RUPPERARM"].add_marker(
+        MarkerTemplate(name="Delt_Ant", parent_name="RUPPERARM", is_technical=True, is_anatomical=False)
+    )
+    model["RUPPERARM"].add_marker(
+        MarkerTemplate(name="Delt_Post", parent_name="RUPPERARM", is_technical=True, is_anatomical=False)
     )
 
     # model["RUPPERARM"].add_marker(
@@ -233,43 +272,72 @@ def model_creation_markerbased(c3d_filename: str, wrist_angle_value: np.ndarray,
     #     )
     # )
     ## Joint
-    model.add_joint(
-        name="Rwrist",
-        joint_type=JointType.UNIVERSAL,
-        parent="RFOREARM",
-        child="RHAND",
-        parent_axis=NaturalAxis.W,
-        child_axis=NaturalAxis.U,
-        theta=wrist_angle_value,
-        projection_basis=EulerSequence.ZXY,  # to either project joint torque or joint angle
-        # we need to define the parent and child basis
-        parent_basis=TransformationMatrixUtil(
-            # defining the segment coordinate system
-            plane=(NaturalAxis.W, NaturalAxis.U),  # the plane to define the cross product
-            axis_to_keep=NaturalAxis.W,  # it means W = Z
-        ).to_enum(),
-        child_basis=TransformationMatrixType.Bvu,
-    )
+    if is_3_dof_wrist:
+        model.add_joint(
+            name="Rwrist",
+            joint_type=JointType.SPHERICAL,
+            parent="RFOREARM",
+            child="RHAND",
+            projection_basis=EulerSequence.ZXY,  # to either project joint torque or joint angle
+            # we need to define the parent and child basis
+            parent_basis=TransformationMatrixUtil(
+                # defining the segment coordinate system
+                plane=(NaturalAxis.W, NaturalAxis.U),  # the plane to define the cross product
+                axis_to_keep=NaturalAxis.W,  # it means W = Z
+            ).to_enum(),
+            child_basis=TransformationMatrixType.Bvu,
+        )
+    else:
+        model.add_joint(
+            name="Rwrist",
+            joint_type=JointType.UNIVERSAL,
+            parent="RFOREARM",
+            child="RHAND",
+            parent_axis=NaturalAxis.W,
+            child_axis=NaturalAxis.U,
+            theta=wrist_angle_value,
+            projection_basis=EulerSequence.ZXY,  # to either project joint torque or joint angle
+            # we need to define the parent and child basis
+            parent_basis=TransformationMatrixUtil(
+                # defining the segment coordinate system
+                plane=(NaturalAxis.W, NaturalAxis.U),  # the plane to define the cross product
+                axis_to_keep=NaturalAxis.W,  # it means W = Z
+            ).to_enum(),
+            child_basis=TransformationMatrixType.Bvu,
+        )
 
-
-    model.add_joint(
-        name="Relbow",
-        joint_type=JointType.UNIVERSAL,
-        parent="RUPPERARM",
-        child="RFOREARM",
-        parent_axis=NaturalAxis.W,
-        child_axis=NaturalAxis.V,
-        theta=np.pi/2,
-        projection_basis=EulerSequence.ZXY,  # to either project joint torque or joint angle
-        # we need to define the parent and child basis
-        parent_basis=TransformationMatrixUtil(
-            # defining the segment coordinate system
-            plane=(NaturalAxis.W, NaturalAxis.U),  # the plane to define the cross product
-            axis_to_keep=NaturalAxis.W,  # it means W = Z
-        ).to_enum(),
-        child_basis=TransformationMatrixType.Bvu,
-    )
-
+    if is_3dof_elbow:
+        model.add_joint(
+            name="Relbow",
+            joint_type=JointType.SPHERICAL,
+            parent="RUPPERARM",
+            child="RFOREARM",
+            projection_basis=EulerSequence.ZXY,  # to either project joint torque or joint angle
+            # we need to define the parent and child basis
+            parent_basis=TransformationMatrixUtil(
+                # defining the segment coordinate system
+                plane=(NaturalAxis.W, NaturalAxis.U),  # the plane to define the cross product
+                axis_to_keep=NaturalAxis.W,  # it means W = Z
+            ).to_enum(),
+            child_basis=TransformationMatrixType.Bvu,
+        )
+    else:
+        model.add_joint(
+            name="Relbow",
+            joint_type=JointType.UNIVERSAL,
+            parent="RUPPERARM",
+            child="RFOREARM",
+            parent_axis=NaturalAxis.W,
+            child_axis=NaturalAxis.V,
+            theta=np.pi/2,
+            projection_basis=EulerSequence.ZXY,  # to either project joint torque or joint angle
+            # we need to define the parent and child basis
+            parent_basis=TransformationMatrixUtil(
+                # defining the segment coordinate system
+                plane=(NaturalAxis.W, NaturalAxis.U),  # the plane to define the cross product
+                axis_to_keep=NaturalAxis.W,  # it means W = Z
+            ).to_enum(),
+            child_basis=TransformationMatrixType.Bvu,)
 
     model.add_joint(
         name="Rshoulder",
@@ -313,57 +381,45 @@ def model_creation_markerbased(c3d_filename: str, wrist_angle_value: np.ndarray,
     return natural_model
 
 
-def main_scapula(filename_static: str = "test_bionc.c3d",filename: str = "test_bionc.c3d", wrist_angle_value: np.ndarray = None,
+def main_scapula(filename_static: str = "test_bionc.c3d",filename: str = "test_bionc.c3d", dist_AC: float=0.04, wrist_angle_value: np.ndarray = None,
                   fq: int = 120 ,folder_export: str = "results", subject: str = "Subject_01"):
     # # create a c3d file with data
     # filename_static = "test_bionc.c3d"
     # filename = "test_bionc.c3d"
     # fq = 120
-    # Create the model from a c3d file and markers as template
-    model = model_creation_markerbased(filename_static,wrist_angle_value, is_static=False)
+    init_model_wrist_3_dof = True
+    init_model_elbow_3_dof = True
+    export_init_model = False
 
-    model_no_AC = model_creation_markerbased(filename_static,wrist_angle_value, is_static=False)
+    # Create the model from a c3d file and markers as template
+    model = model_creation_markerbased(filename_static,dist_AC, wrist_angle_value,
+                                       is_3dof_elbow=False, is_3_dof_wrist=False, is_static=False)
+    model_3dof_elbow = model_creation_markerbased(filename_static, dist_AC, wrist_angle_value,
+                                                  is_3dof_elbow=init_model_elbow_3_dof,is_3_dof_wrist=init_model_wrist_3_dof, is_static=False)
+    
+    model_no_AC = model_creation_markerbased(filename_static, dist_AC, wrist_angle_value,
+                                              is_3dof_elbow=False, is_3_dof_wrist=False, is_static=False)
+    model_no_AC_3dof_elbow = model_creation_markerbased(filename_static, dist_AC, wrist_angle_value,
+                                                        is_3dof_elbow=init_model_elbow_3_dof, is_3_dof_wrist=init_model_wrist_3_dof, is_static=False)
+
     model_no_AC["THORAX"]._markers._markers[4].is_technical = False
+    model_no_AC_3dof_elbow["THORAX"]._markers._markers[4].is_technical = False
+    
     #model_no_AC["THORAX"]._markers._markers[5].is_technical = False
     #model_no_AC["SCAPULA"]._markers._markers[4].is_technical = False
-    model_no_AC["SCAPULA"]._markers._markers[5].is_technical = False
+    #model_no_AC["SCAPULA"]._markers._markers[5].is_technical = False
     # load experimental markers
     markers_static = Markers.from_c3d(filename_static, usecols=model.marker_names_technical).to_numpy()[
         :3, :, :
     ]  /1000
     Qxp = model.Q_from_markers(markers_static)
+    Qxp_3dof_elbow = model_3dof_elbow.Q_from_markers(markers_static)
     print(Qxp.shape)
-
-    # from bionc.vizualization.pyorerun_interface import BioncModelNoMesh
-    # from pyorerun import PhaseRerun
-
-    # prr = PhaseRerun(t_span=np.linspace(0, 1, markers_static.shape[2]))
-    # model_interface = BioncModelNoMesh(model)
-    # markers = Markers(markers_static, model.marker_names_technical)
-    # prr.add_animated_model(model_interface, Qxp, markers)
-    # prr.rerun("static_fit")
-
-    # dump the model in a pickle format
-    model.save("./models/upper_limb_markerBased.nc")
+    print(Qxp_3dof_elbow.shape)
 
     # on fait el model sur la premiere frame
-    markers_first_frame_only = Markers.from_c3d(filename, usecols=model.marker_names_technical).to_numpy()[
-        :3, :, 0:1
-    ]  /1000
-    # solution sur cette premiere frame
-    ik_solver_first_frame = InverseKinematics(model, markers_first_frame_only, active_direct_frame_constraints=True)
-    # lets get the solution
-    Qopt_first_frame = ik_solver_first_frame.solve(method="ipopt")
-
-    # prr = PhaseRerun(t_span=np.linspace(0, 1, markers_first_frame_only.shape[2]))
-    # model_interface = BioncModelNoMesh(model)
-    # markers = Markers(markers_first_frame_only, model.marker_names_technical)
-    # prr.add_animated_model(model_interface, Qopt_first_frame, markers)
-    # prr.rerun("ik_first_frame")
-
-    # lets do it on all frame with the initial solution
-    markers = Markers.from_c3d(filename, usecols=model_no_AC.marker_names_technical).to_numpy()[:3, :, :]  /1000
-
+    # get the number of frame in the c3d file
+    # lets filter the markers first 
     # filter the markers with a low pass butterworth filter
     from scipy.signal import butter, filtfilt
     def butter_lowpass_filter(data, cutoff, fs, order):
@@ -374,76 +430,99 @@ def main_scapula(filename_static: str = "test_bionc.c3d",filename: str = "test_b
     cutoff = 10  # desired cutoff frequency of the filter, Hz
     fs = fq  # sample rate, Hz
     order = 4  # order of the filter
+    # lets do it on all frame with the initial solution
+    markers = Markers.from_c3d(filename, usecols=model_no_AC.marker_names_technical).to_numpy()[:3, :, :]  /1000
+
     markers_filtered = butter_lowpass_filter(markers, cutoff, fs, order)
-
-
+    
+    c3d_data = ezc3d.c3d(filename)
+    nb_frame = c3d_data["data"]["points"].shape[2]
+    #print(f"Number of frames in the c3d file: {nb_frame}")
+    # take the mid frame of the c3d file
+    mid_frame = nb_frame // 2
+    use_mid_frame = False
+    if use_mid_frame:
+        print(f"Using mid frame: {mid_frame}")
+        markers_first_frame_only = markers_filtered[:, :, mid_frame:mid_frame+1]  / 1000
+    else:
+        markers_first_frame_only = markers_filtered[:, :, :1]  / 1000
+    
+    # solution sur cette premiere frame
+    ik_solver_first_frame = InverseKinematics(model, markers_first_frame_only, active_direct_frame_constraints=True, use_sx=True)
+    ik_solver_first_frame_3dof_elbow = InverseKinematics(model_3dof_elbow, markers_first_frame_only, active_direct_frame_constraints=True, use_sx=True)
+    
+    solver = "ipopt"  # "ipopt" or "sqpmethod"
+    # lets get the solution
+    #Qopt_first_frame = ik_solver_first_frame.solve(method=solver)
+    #Qopt_first_frame = ik_solver_first_frame_3dof_elbow.solve(method=solver)
+    
+    # let's do it on all frame with the initial solution
     ik_solver = InverseKinematics(model_no_AC, markers_filtered, active_direct_frame_constraints=True, use_sx=True)
-    # tic0 = time.time()
-    # Qopt_sqp = ik_solver.solve(method="sqpmethod")  # tend to be faster (with limited-memory hessian approximation)
-    # toc0 = time.time()
-    options = {
-    "print_time": False,
-    "ipopt": {
-        "print_level": 0,
-    }
-    }
+    ik_solver_3dof_elbow = InverseKinematics(model_no_AC_3dof_elbow, markers_filtered, active_direct_frame_constraints=True, use_sx=True)   
+    if solver == "ipopt":
+        options = {
+        "print_time": False,
+        "ipopt": {
+            "print_level": 0,
+            # "nlp_scaling_method": "gradient-based",
+            # "nlp_scaling_max_gradient": 100,
+            # "linear_solver": "mumps",
+            # "mu_strategy": "adaptive",
+            # "acceptable_tol": 1e-4,
+            # "acceptable_iter": 5,
+            # "max_soc": 4,
+            # "watchdog_shortened_iter_trigger": 10
+        }
+        }
+        
+    elif solver == "sqpmethod":
+        options = {
+        "qpsol": "qrqp",      
+        "verbose": False,
+        "print_time": False,
+        "verbose_init": False,
+        "print_header": False,
+        "print_iteration": False,
+        "print_time": False,
+        "print_status": False,
+        "qpsol_options": {
+            "print_iter": False,
+            "print_header": False,
+            "print_info": False,
+        }}
+
+
+    Qinit_3dof_elbow = ik_solver_first_frame_3dof_elbow.solve(method=solver)
+                                            
+    if export_init_model:
+        Q_opt_sqp_3dof_elbow = ik_solver_3dof_elbow.solve(method=solver,initial_guess_mode=InitialGuessModeType.USER_PROVIDED_FIRST_FRAME_ONLY,
+                                                          Q_init=Qinit_3dof_elbow, options=options)
+        Qopt_sqp = Q_opt_sqp_3dof_elbow
+        ik_solver_export = ik_solver_3dof_elbow
+    else:
+        Qopt_sqp = ik_solver.solve(
+            method=solver, initial_guess_mode=InitialGuessModeType.USER_PROVIDED_FIRST_FRAME_ONLY, Q_init=Qinit_3dof_elbow, options=options) 
+        # Qopt_sqp = ik_solver.solve(
+        #     method=solver, initial_guess_mode=InitialGuessModeType.USER_PROVIDED, Q_init=Q_opt_sqp_3dof_elbow, options=options)
+        ik_solver_export = ik_solver
+
     
-
-
-    # options = {
-    #     "qpsol": "qrqp",      
-    #     "verbose": False,
-    #     "print_time": False,
-    #     "verbose_init": False,
-    #     "print_header": False,
-    #     "print_iteration": False,
-    #     "print_time": False,
-    #     "print_status": False,
-    #     "qpsol_options": {
-    #         "print_iter": False,
-    #         "print_header": False,
-    #         "print_info": False,
-    #     }
-    # }
-
-
-
     #Qopt_sqp = ik_solver.solve(method="sqpmethod",initial_guess_mode=InitialGuessModeType.USER_PROVIDED_FIRST_FRAME_ONLY, Q_init=Qopt_first_frame,options=options)  # tend to find lower cost functions but may flip axis.
-    Qopt_sqp = ik_solver.solve(
-         method="ipopt", initial_guess_mode=InitialGuessModeType.USER_PROVIDED_FIRST_FRAME_ONLY, Q_init=Qopt_first_frame, options=options)  # tend to find lower cost functions but may flip axis.
+    # Qopt_sqp = ik_solver.solve(
+    #      method=solver, initial_guess_mode=InitialGuessModeType.USER_PROVIDED_FIRST_FRAME_ONLY, Q_init=Qopt_first_frame, options=options)  # tend to find lower cost functions but may flip axis.
     
-    # import ezc3d
-    # import snippet_ezc3d as snip
-    # acq = ezc3d.c3d(filename)
+    #Qopt_sqp = ik_solver.solve(method=solver,options=options)  # tend to find lower cost functions but may flip axis.
+    
+    optim_information = ik_solver_export.sol()
+    print(optim_information["success"])
 
-    # from matplotlib import pyplot as plt
-    from bionc import NaturalCoordinates
-
-    # det = np.zeros((model.nb_segments, Qopt_sqp.shape[1]))
-    # dict_point_to_add = dict()
-    # Qi = NaturalCoordinates(Qopt_sqp)
-    # for s in range(0, model.nb_segments):
-    #     Q_seg = Qi[(s) * (12) : (s + 1) * 12, :]
-    #     u = Q_seg[0:3, :] *10
-    #     rp = Q_seg[3:6, :] #*1000
-    #     rd = Q_seg[6:9, :] #*1000
-    #     w = Q_seg[9:12, :] *10
-
-    #     dict_point_to_add[f"u_{s}"] = rp + u
-    #     dict_point_to_add[f"rp_{s}"] = rp
-    #     dict_point_to_add[f"rd_{s}"] = rd
-    #     dict_point_to_add[f"w_{s}"] = rd + w
-
-    # snip.add_point_from_dictionary(acq, dict_point_to_add)
-    # new_filename = filename[:-4] + "_process.c3d"
-    #ezc3d.c3d.write(acq, filename)
-    ik_solver.export_in_c3d(filename, unit="mm")
+    ik_solver_export.export_in_c3d(filename, unit="mm")
     # cut and paste the file which is filename_ik.c3d in the folder results/subject with the name filename_kinematics.c3d
     Path(os.path.join(folder_export, subject)).mkdir(parents=True, exist_ok=True)
     os.replace(filename[:-4] + "_ik.c3d", os.path.join(folder_export, subject, os.path.basename(filename)[:-4] + "ik.c3d"))
     
     # Export the information of the optimisation in a text file
-
+    from bionc import NaturalCoordinates
     # Export angle
     Qi_temp = NaturalCoordinates(Qopt_sqp[:, 0])
     euler_temp = model.natural_coordinates_to_joint_angles(Qi_temp)
@@ -457,51 +536,31 @@ def main_scapula(filename_static: str = "test_bionc.c3d",filename: str = "test_b
     import pandas as pd
 
     # export the kinematics file in the folder + subject name : The original filename is something like "Subject_01/ART08_AA_B_1.c3d" and the exported file should be "results/Subject_01/ART08_AA_B_1_kinematics.xlsx"
+    # Also export in a the excel in an other sheet the information of the optimisation of success which is a list of boolean for each frame to know if the optimisation has converged or not. The sheet name should be "Optimization_Info" and the column name should be "Success"
     
     name_file = os.path.join(folder_export, subject, os.path.basename(filename)[:-4] + "_kinematics.xlsx")
     
     with pd.ExcelWriter(name_file, engine="openpyxl") as writer:
+        # Write joint angle sheets
         for i, (joint_name, joint) in enumerate(model.joints.items()):
-            # euler_tot shape assumption: (n_angles, n_joints, n_frames)
-            # After .T  -> (n_frames, n_angles)
             df = pd.DataFrame(
                 euler_tot[:, i, :].T,
                 columns=[f"Angle {j}" for j in range(euler_tot.shape[0])]
             )
             df.to_excel(writer, sheet_name=str(joint_name)[:31], index=False)
 
+        # ---- Export both Success and Total_Marker_Residuals on the SAME sheet ----
+        df_optim = pd.DataFrame({
+            "Success": optim_information["success"],
+            "Total_Marker_Residuals": optim_information["total_marker_residuals"],
+        })
+
+        df_optim.to_excel(
+            writer,
+            sheet_name="Optimization_Info",
+            index=False
+        )
     
-
-    
-    # for i in range(euler_tot.shape[0]):
-    #     for j in range(euler_tot.shape[1]):
-    #         plt.subplot(euler_tot.shape[0], euler_tot.shape[1], i * euler_tot.shape[1] + j + 1)
-    #         plt.plot(euler_tot[i, j, :])
-    #         plt.title(f"Segment {i} - Angle {j}")
-    # plt.show()       
-    # import pdb
-    # pdb.set_trace() 
-    # from bionc.vizualization.pyorerun_interface import BioncModelNoMesh
-    # from pyorerun import PhaseRerun, PyoMarkers
-
-    # model_interface = BioncModelNoMesh(model_no_AC)
-    # calculate stop to get the correct time with fq + nb frame
-    # time_final =  Qopt_sqp.shape[1] / fq
-    # prr = PhaseRerun(t_span=np.linspace(0, time_final, Qopt_sqp.shape[1]))
-
-    # pyomarkers = Markers.from_c3d(filename, usecols=model_no_AC.marker_names_technical).to_numpy()
-    # Marker_pyorerun = Markers(pyomarkers, model_no_AC)
-    # prr.add_animated_model(model_interface, Qopt_sqp, tracked_markers=Marker_pyorerun)
-    # prr.rerun()
-    # markers_xp = Markers.from_c3d(filename, usecols=model.marker_names_technical).to_numpy()
-    #Qxp = model.Q_from_markers(markers_xp[:,:,0:2])
-
-    # prr = PhaseRerun(t_span=np.linspace(0, 1, markers_xp.shape[2]))
-    # model_interface = BioncModelNoMesh(model)
-    # markers = Markers(markers_xp, model.marker_names_technical)
-    # markers = PyoMarkers(markers_xp, marker_names=model.marker_names_technical)
-    # prr.add_animated_model(model_interface, Qopt_sqp, markers)
-    # prr.rerun()
 
 
 if __name__ == "__main__":
@@ -513,7 +572,9 @@ if __name__ == "__main__":
                                     c3d_data["data"]["points"][0:3, c3d_data.parameters["POINT"]["LABELS"]["value"].index("M3"), :], 
                                     c3d_data["data"]["points"][0:3, c3d_data.parameters["POINT"]["LABELS"]["value"].index("M5Pr"), :])
     print(np.mean(wrist_angle_value)*180/np.pi)
-    
+    distance_AC = distance_AC(c3d_data["data"]["points"][0:3, c3d_data.parameters["POINT"]["LABELS"]["value"].index("C7"), :], 
+                        c3d_data["data"]["points"][0:3, c3d_data.parameters["POINT"]["LABELS"]["value"].index("IJ"), :], 
+                        c3d_data["data"]["points"][0:3, c3d_data.parameters["POINT"]["LABELS"]["value"].index("Acr_ant"), :]) /1000
+    print(distance_AC)
     # Generate model
-    main_scapula("test_bionc.c3d", "test_bionc.c3d",np.mean(wrist_angle_value),240, "results", "Subject_01")
-    #main("Subject_01/static.c3d", "Subject_01/ART08_AA_B_1.c3d", 120)
+    main_scapula("test_bionc.c3d", "test_bionc.c3d", distance_AC, np.mean(wrist_angle_value),240, "results", "Subject_01")
